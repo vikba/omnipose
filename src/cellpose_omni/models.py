@@ -687,53 +687,47 @@ class CellposeModel(UnetModel):
             mask_threshold = deprecation_warning_cellprob_dist_threshold(cellprob_threshold, dist_threshold)
         
         # images are given has a list, especially when heterogeneous in shape
-        is_grey = np.sum(channels)==0
+        is_grey = (channels is not None) and (np.sum(channels) == 0)
         slice_ndim = self.dim+do_3D+(self.nchan>1 and not is_grey)+(channel_axis is not None)
         # the logic here needs to be updated to account for the fact that images may not already match the expected dims
         # and channels, namely mono channel might have a 2-channel model. I should just check for if the number of channels could
         # possibly match, and warn that internal conversion will happen or may break...
-        is_list = isinstance(x, list)
-        is_stack = is_image = False
+        is_dataset = is_list = is_stack = is_image = correct_shape = False
+
+        #Checking input type
+        if isinstance(x, list):
+            is_list = True
+            if np.all([x[i].squeeze().ndim == slice_ndim for i in range(len(x))]):
+                correct_shape = True
+            else:
+                # print(slice_ndim,x.ndim,is_list,is_stack)
+                models_logger.warning('input images do not match the expected number of dimensions ({}) \nand channels ({}) of model.'.format(self.dim,self.nchan))
         
-        if verbose:
-            models_logger.info(f'is_grey {is_grey}, slice_ndim {slice_ndim}, dim {self.dim}, nchan {self.nchan}, is_list {is_list}')
-        
-        if isinstance(x, np.ndarray):
+        elif isinstance(x, np.ndarray):
             # [0,0] is a special instance where we want to run the model on a single channel
             dim_diff = x.ndim-slice_ndim
             opt = np.array([0,1])#-is_grey
             is_image, is_stack = [dim_diff==i for i in opt]
             correct_shape = dim_diff in opt     
-                    
-        
-        if verbose:
-            models_logger.info(f'is_image {is_image}, is_stack {is_stack}, is_list {is_list}')
-        # print('a1',interp,hysteresis,calc_trace)
         
         # allow for a dataset to be passed so that we can do batches 
         # will be defined in omnipose.data.train_set 
-        is_dataset = isinstance(x,torch.utils.data.Dataset) # if using eval_set
-        if is_dataset:
-            correct_shape = True # assume the dataset has the right shape
+        elif isinstance(x,torch.utils.data.Dataset):
+            is_dataset = correct_shape = True # assume the dataset has the right shape
 
-        if not (is_list or is_stack or is_dataset or is_image or loop_run):
+        elif not loop_run:
             models_logger.warning('input images must be a list of images, array of images, or dataloader')
-        else:
-            if is_list:
-                correct_shape = np.all([x[i].squeeze().ndim == slice_ndim for i in range(len(x))])
-   
-            if not correct_shape:
-                # print(slice_ndim,x.ndim,is_list,is_stack)
-                models_logger.warning('input images do not match the expected number of dimensions ({}) \nand channels ({}) of model.'.format(self.dim,self.nchan))
 
 
-
-        if verbose and (is_dataset or not (is_list or is_stack)):
+        if verbose:
+            models_logger.info(f'is_grey {is_grey}, slice_ndim {slice_ndim}, dim {self.dim}, nchan {self.nchan}, correct_shape {correct_shape}')
+            models_logger.info(f'is_image {is_image}, is_dataset {is_dataset}, is_stack {is_stack}, is_list {is_list}, loop_run {loop_run}')
             models_logger.info('Evaluating with flow_threshold %0.2f, mask_threshold %0.2f'%(flow_threshold, mask_threshold))
             if omni:
                 models_logger.info(f'using omni model, cluster {cluster}')
 
         
+        # preprocess the data
         # Note: dataset is finetuned for basic omnipose usage. No styles are returned, some options may not be supported. 
         if is_dataset:
         
@@ -1124,7 +1118,7 @@ class CellposeModel(UnetModel):
                 styles.append(stylei)
             return masks, styles, flows 
         
-        else:
+        elif is_image:
             if not model_loaded and (isinstance(self.pretrained_model, list) and not net_avg and not loop_run):
 
                 # whether or not we are using dataparallel 
@@ -1219,6 +1213,12 @@ class CellposeModel(UnetModel):
                      dP, cellprob, p, bd, tr, affinity, bounds]
         
             return masks, flows, styles
+        
+        else:
+            #Better to raise exception
+            models_logger.error('input image(s) could not be evaluated, returning empty list')
+            return [], [], []
+        
 
     def _run_cp(self, x, compute_masks=True, normalize=True, invert=False,
                 rescale=1.0, net_avg=True, resample=True,
